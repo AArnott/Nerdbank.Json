@@ -117,6 +117,7 @@ public partial class JsonScratchTests
 	[NotInParallel]
 	public void SplitShortNumbersAndPropertyNames_DoNotAllocateTokenArrays()
 	{
+		PrimeRuntimeAsyncThreadStatics();
 		const int Count = 512;
 		byte[] numbers = Encoding.UTF8.GetBytes("[" + string.Join(",", Enumerable.Repeat("12345.625", Count)) + "]");
 		byte[] names = Encoding.UTF8.GetBytes("[" + string.Join(",", Enumerable.Repeat("{\"property\":1}", Count)) + "]");
@@ -177,6 +178,7 @@ public partial class JsonScratchTests
 	[Arguments(true)]
 	public void SplitStrings_AllocateOnlyFinalStringsForShortRuns(bool escaped)
 	{
+		PrimeRuntimeAsyncThreadStatics();
 		byte[] bytes = Encoding.UTF8.GetBytes(escaped ? "\"hello\\nworld\"" : "\"hello world\"");
 		ReadOnlySequence<byte> input = Split(bytes, 3);
 		for (int warmup = 0; warmup < 100; warmup++)
@@ -202,6 +204,7 @@ public partial class JsonScratchTests
 	[NotInParallel]
 	public void LargeSplitStrings_DoNotAllocateTemporaryByteArrays()
 	{
+		PrimeRuntimeAsyncThreadStatics();
 		byte[] bytes = [(byte)'"', .. Encoding.UTF8.GetBytes(new string('a', 8192) + "\u00e9\U0001F600"), 0xE0, 0xA0, (byte)'"'];
 		ReadOnlySequence<byte> input = Split(bytes, 7);
 		int characterCount = Encoding.UTF8.GetCharCount(bytes, 1, bytes.Length - 2);
@@ -238,6 +241,7 @@ public partial class JsonScratchTests
 	[NotInParallel]
 	public void LargeSplitNumber_ReusesPooledFallback()
 	{
+		PrimeRuntimeAsyncThreadStatics();
 		ReadOnlySequence<byte> input = Split(Encoding.UTF8.GetBytes("1e" + new string('0', 4096) + "1"), 7);
 		for (int i = 0; i < 100; i++)
 		{
@@ -259,6 +263,18 @@ public partial class JsonScratchTests
 
 			return allocation;
 		}
+	}
+
+	// NativeAOT runtime-async allocates thread-static continuation storage on the first dispatch
+	// on a thread (dotnet/runtime#137474, by design). Pay it before exact allocation measurements.
+	private static void PrimeRuntimeAsyncThreadStatics()
+	{
+		RuntimeAsyncSource source = new();
+		Task consumer = Consume(source.Wait());
+		source.Complete();
+		consumer.GetAwaiter().GetResult();
+
+		static async Task Consume(ValueTask pending) => await pending.ConfigureAwait(false);
 	}
 #endif
 
@@ -291,4 +307,26 @@ public partial class JsonScratchTests
 			return next;
 		}
 	}
+
+#if NET
+	private sealed class RuntimeAsyncSource : System.Threading.Tasks.Sources.IValueTaskSource
+	{
+		private System.Threading.Tasks.Sources.ManualResetValueTaskSourceCore<bool> core;
+
+		public void GetResult(short token) => this.core.GetResult(token);
+
+		public System.Threading.Tasks.Sources.ValueTaskSourceStatus GetStatus(short token) => this.core.GetStatus(token);
+
+		public void OnCompleted(Action<object?> continuation, object? state, short token, System.Threading.Tasks.Sources.ValueTaskSourceOnCompletedFlags flags)
+			=> this.core.OnCompleted(continuation, state, token, flags);
+
+		internal ValueTask Wait()
+		{
+			this.core.Reset();
+			return new ValueTask(this, this.core.Version);
+		}
+
+		internal void Complete() => this.core.SetResult(true);
+	}
+#endif
 }
