@@ -2,6 +2,9 @@
 <Project>
   <!-- Applied after project-local analyzer identification and normal central package declarations. -->
   <Import Project="Directory.Packages.Analyzers.props" Condition="'$(IsAnalyzerCompatibilityProject)' == 'true'" />
+  <PropertyGroup>
+    <Features Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)','net11.0'))">$(Features);runtime-async=on</Features>
+  </PropertyGroup>
   <ItemGroup>
     <!-- Avoid compile error about missing namespace when combining ImplicitUsings with .NET Framework target frameworks. -->
     <Using Remove="System.Net.Http" Condition="'$(TargetFrameworkIdentifier)'=='.NETFramework'" />
